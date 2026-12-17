@@ -253,6 +253,82 @@ fn layer_style_controls_stay_reachable_in_a_small_window() {
     }
 }
 
+fn drop_shadow_angle(h: &Harness<'_, EffectcraftApp>) -> (bool, Option<f64>, String) {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let r = rect(h, "dialog.layerStyle.value.dropShadow/angle").expand(1.0);
+    let node = h
+        .query_all_by_role(Role::SpinButton)
+        .find(|n| n.accesskit_node().bounding_box().is_some_and(|b| r.contains(pos2((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0))))
+        .expect("the Angle control");
+    let a = node.accesskit_node();
+    (a.is_disabled(), a.numeric_value(), a.description().unwrap_or_default().to_string())
+}
+
+#[test]
+fn layer_style_angle_says_when_global_light_sets_it() {
+    let mut h = harness(1400.0);
+    h.state_mut().session.prefs.general.language = "en".into();
+    let lid = open_drop_shadow(&mut h, 100);
+    let set = |h: &mut Harness<'_, EffectcraftApp>, path: &str, value: serde_json::Value| {
+        h.state_mut().session.execute("prop.set", json!({"layer": lid, "path": format!("layerStyles/dropShadow/{path}"), "value": value})).unwrap();
+        h.run_steps(3);
+    };
+    set(&mut h, "angle", json!(45));
+    let (disabled, value, _) = drop_shadow_angle(&h);
+    assert!(!disabled && value == Some(45.0), "a new style's own Angle: {disabled} {value:?}");
+
+    set(&mut h, "useGlobalLight", json!(true));
+    let (disabled, value, why) = drop_shadow_angle(&h);
+    assert!(disabled, "Global Light sets the Angle");
+    assert_eq!(value, Some(120.0), "the global angle is shown");
+    assert!(why.contains("Global Light"), "{why}");
+    let at = in_view(&h, "dialog.layerStyle.value.dropShadow/angle");
+    drag(&mut h, at, at + vec2(60.0, 0.0));
+    assert_eq!(style_value(&mut h, lid, "angle"), 45.0, "dragging it changes nothing");
+
+    set(&mut h, "useGlobalLight", json!(false));
+    let (disabled, value, _) = drop_shadow_angle(&h);
+    assert!(!disabled && value == Some(45.0), "the own Angle is back: {disabled} {value:?}");
+}
+
+#[test]
+fn layer_style_angle_follows_expressions_on_global_light() {
+    use effectcraft_engine::keyframe::Value;
+    use effectcraft_engine::project::{Layer, Property};
+    use effectcraft_engine::render::{EvalCtx, ExprHost};
+
+    struct Literal;
+    impl ExprHost for Literal {
+        fn eval(&self, _: &EvalCtx<'_>, _: &Layer, prop: &Property, value: &Value) -> Result<Value, String> {
+            let text = &prop.expr.as_ref().ok_or("no expression")?.text;
+            let json = serde_json::from_str(text).map_err(|e| e.to_string())?;
+            value.coerce_json(&json).ok_or_else(|| text.clone())
+        }
+    }
+
+    let mut h = harness(1400.0);
+    h.state_mut().session.prefs.general.language = "en".into();
+    let lid = open_drop_shadow(&mut h, 100);
+    h.state_mut().session.expr = Some(std::sync::Arc::new(Literal));
+    let run = |h: &mut Harness<'_, EffectcraftApp>, command: &str, path: &str, key: &str, value: serde_json::Value| {
+        h.state_mut().session.execute(command, json!({"layer": lid, "path": format!("layerStyles/{path}"), key: value})).unwrap();
+        h.run_steps(3);
+    };
+    run(&mut h, "prop.set", "dropShadow/angle", "value", json!(45));
+
+    run(&mut h, "prop.setExpression", "dropShadow/useGlobalLight", "expression", json!("true"));
+    run(&mut h, "prop.setExpression", "blendingOptions/globalLightAngle", "expression", json!("70"));
+    let (disabled, value, _) = drop_shadow_angle(&h);
+    assert!(disabled && value == Some(70.0), "the expressions link the Angle and set it: {disabled} {value:?}");
+
+    run(&mut h, "prop.set", "dropShadow/useGlobalLight", "value", json!(true));
+    run(&mut h, "prop.setExpression", "dropShadow/useGlobalLight", "expression", json!("false"));
+    let (disabled, value, _) = drop_shadow_angle(&h);
+    assert!(!disabled && value == Some(45.0), "the expression unlinks the Angle: {disabled} {value:?}");
+}
+
 /// #1389: on a layer with no styles, Blending Options shows its controls instead of an empty
 /// page. Opening the dialog adds nothing; the first change creates the Layer Styles group, and
 /// the group and the whole drag are one undo step.
