@@ -3,12 +3,17 @@
 //! Styles run in layer space after masks and effects and before the transform. The layer's
 //! processed pixels (the *content*) become:
 //!
-//! * **exterior passes** — Drop Shadow, then Outer Glow — separate buffers composited onto the
-//!   comp *below* the layer, each with its own blend mode (so a Multiply shadow multiplies the
-//!   layers underneath, as in AE);
+//! * **exterior passes** — Drop Shadow, then Outer Glow, then the part of Stroke outside the
+//!   content unless the Stroke and the layer are both Normal or the layer is a stencil or
+//!   silhouette — separate buffers composited onto
+//!   the comp *below* the layer, each with its own blend mode (so a Multiply shadow or stroke
+//!   multiplies the layers underneath, as in AE);
 //! * the **body** — the content scaled by Fill Opacity, then the interior styles in Photoshop's
 //!   stacking order (Gradient Overlay, Color Overlay, Satin, Inner Glow, Inner Shadow), each
-//!   clipped to the content's alpha and blended with its mode, then Stroke and Bevel and Emboss.
+//!   clipped to the content's alpha and blended with its mode, then the part of Stroke inside the
+//!   content (and outside it for a Normal Stroke on a Normal layer, so the layer's transform
+//!   resamples stroke and content as one, and for any Stroke on a stencil or silhouette layer,
+//!   whose coverage includes the stroke) and Bevel and Emboss.
 //!   With *Blend Interior Styles as Group* the interior styles are faded by Fill Opacity too.
 //!
 //! The compositor applies the layer's opacity to the whole stack, and Advanced Blending's
@@ -37,8 +42,46 @@ const MAX_PAD: f64 = 2048.0;
 /// A styled layer: exterior passes (bottom first, each with its blend mode) and the body.
 #[derive(Clone, Debug)]
 pub struct Styled {
-    pub passes: Vec<(Buf, BlendMode)>,
+    pub passes: Vec<(Buf, PassBlend)>,
     pub body: Buf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassCoverage {
+    Own,
+    BodyGap,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PassBlend {
+    pub mode: BlendMode,
+    pub coverage: PassCoverage,
+}
+
+impl PassBlend {
+    fn own(mode: BlendMode) -> Self {
+        Self { mode, coverage: PassCoverage::Own }
+    }
+}
+
+pub fn blend_beside_body(target: &mut Image, beside: Image, mode: BlendMode, seed: u32, draw_body: impl FnOnce(&mut Image)) {
+    let mut change = beside;
+    let w = target.width.max(1) as usize;
+    change.data.par_chunks_mut(w).zip(target.data.par_chunks(w)).enumerate().for_each(|(y, (row, below))| {
+        for (x, (c, d)) in row.iter_mut().zip(below).enumerate() {
+            if c[3] <= 0.0 {
+                *c = [0.0; 4];
+                continue;
+            }
+            let noise = 1.0 - hash_noise(x as u32, y as u32, seed);
+            let o = blend_pixel(mode, *d, *c, noise);
+            *c = std::array::from_fn(|i| o[i] - d[i]);
+        }
+    });
+    draw_body(target);
+    target.data.par_iter_mut().zip(change.data.par_iter()).for_each(|(t, c)| {
+        *t = [t[0] + c[0], t[1] + c[1], t[2] + c[2], (t[3] + c[3]).min(1.0)];
+    });
 }
 
 impl Styled {
@@ -48,10 +91,18 @@ impl Styled {
             return self.body.clone();
         }
         let mut img = Image::new(self.body.img.width, self.body.img.height);
-        for (p, m) in &self.passes {
-            img.blend_from(&p.img, *m, 1.0, 0);
+        let mut beside = None;
+        for (p, blend) in &self.passes {
+            match blend.coverage {
+                PassCoverage::Own => img.blend_from(&p.img, blend.mode, 1.0, 0),
+                PassCoverage::BodyGap => beside = Some((p, blend.mode)),
+            }
         }
-        img.blend_from(&self.body.img, BlendMode::Normal, 1.0, 0);
+        let draw_body = |img: &mut Image| img.blend_from(&self.body.img, BlendMode::Normal, 1.0, 0);
+        match beside {
+            Some((p, mode)) => blend_beside_body(&mut img, p.img.clone(), mode, 0, draw_body),
+            None => draw_body(&mut img),
+        }
         Buf { img, offset: self.body.offset, scale: self.body.scale }
     }
 }
@@ -103,10 +154,15 @@ pub fn active(ctx: &EvalCtx, layer: &Layer) -> bool {
     g.groups().any(|s| s.enabled && s.match_id != st::BLENDING) || blending(ctx, layer) != Blending::default()
 }
 
-/// Blend modes of the exterior passes [`render`] produces (Drop Shadow, then Outer Glow).
-pub fn pass_modes(ctx: &EvalCtx, layer: &Layer) -> Vec<BlendMode> {
+/// How the exterior passes [`render`] produces blend.
+pub fn pass_blends(ctx: &EvalCtx, layer: &Layer) -> Vec<PassBlend> {
     let Some(g) = group(layer) else { return vec![] };
-    ["dropShadow", "outerGlow"].iter().filter_map(|id| g.sub(id).filter(|s| s.enabled)).map(|s| style_blend_mode(ctx.e(layer, s, "blendMode"))).collect()
+    exterior_blends(&evaluate(ctx, layer, g))
+}
+
+fn exterior_blends(s: &Styles) -> Vec<PassBlend> {
+    let outside = s.stroke_outside().filter(|(_, o)| *o == StrokeOutside::Pass).map(|(sk, _)| PassBlend { mode: sk.mode, coverage: PassCoverage::BodyGap });
+    [s.drop.as_ref().map(|d| PassBlend::own(d.mode)), s.outer_glow.as_ref().map(|g| PassBlend::own(g.mode)), outside].into_iter().flatten().collect()
 }
 
 // Evaluated styles
@@ -184,6 +240,23 @@ struct Stroke {
     position: u32,
 }
 
+impl Stroke {
+    fn radii(&self, s: f64) -> (f32, f32) {
+        let size = (self.size * s) as f32;
+        match self.position {
+            1 => (0.0, size),
+            2 => (size / 2.0, size / 2.0),
+            _ => (size, 0.0),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StrokeOutside {
+    InBody,
+    Pass,
+}
+
 #[derive(Default)]
 struct Styles {
     drop: Option<Shadow>,
@@ -195,6 +268,15 @@ struct Styles {
     color: Option<Overlay>,
     gradient: Option<GradOverlay>,
     stroke: Option<Stroke>,
+    layer_mode: BlendMode,
+}
+
+impl Styles {
+    fn stroke_outside(&self) -> Option<(&Stroke, StrokeOutside)> {
+        let sk = self.stroke.as_ref().filter(|sk| sk.radii(1.0).0 > 0.0)?;
+        let in_body = self.layer_mode.is_stencil() || (sk.mode == BlendMode::Normal && self.layer_mode == BlendMode::Normal);
+        Some((sk, if in_body { StrokeOutside::InBody } else { StrokeOutside::Pass }))
+    }
 }
 
 fn rgb(c: [f32; 4]) -> [f32; 3] {
@@ -311,6 +393,7 @@ fn evaluate(ctx: &EvalCtx, layer: &Layer, g: &PropGroup) -> Styles {
             _ => {}
         }
     }
+    s.layer_mode = layer.blend_mode;
     s
 }
 
@@ -477,6 +560,26 @@ fn blend_into(img: &mut Image, mode: BlendMode, seed: u32, f: impl Fn(usize, usi
     });
 }
 
+fn blend_beside_ring(body: &mut Image, ring: Option<&mut Image>, mode: BlendMode, seed: u32, f: impl Fn(usize, usize) -> ([f32; 3], f32) + Sync) {
+    let Some(ring) = ring else { return blend_into(body, mode, seed, f) };
+    let w = body.width.max(1) as usize;
+    body.data.par_chunks_mut(w).zip(ring.data.par_chunks_mut(w)).enumerate().for_each(|(y, (row, ring_row))| {
+        for (x, (b, r)) in row.iter_mut().zip(ring_row).enumerate() {
+            let (c, a) = f(x, y);
+            if a <= 0.0 {
+                continue;
+            }
+            let k = r[3];
+            let over_clear = blend_style(mode, seed, x, y, [0.0; 4], c, a);
+            let over_body = blend_style(mode, seed, x, y, *b, c, a);
+            *b = std::array::from_fn(|i| over_body[i] - k * over_clear[i]);
+            if k > 0.0 {
+                *r = blend_style(mode, seed, x, y, r.map(|v| v / k), c, a).map(|v| v * k);
+            }
+        }
+    });
+}
+
 /// Blend an interior style clipped to the content: `f(x, y)` → (straight colour, opacity) is
 /// blended onto the layer *inside* its shape, whose coverage is `clip`, so the body keeps its
 /// alpha and an anti-aliased edge pixel mixes the style with the layer's colour in the
@@ -569,7 +672,7 @@ pub fn render(ctx: &EvalCtx, layer: &Layer, content: &Buf, layer_size: [f64; 2])
             }
             (ds.color, noisy(a, ds.noise, x, y, seed))
         });
-        passes.push((Buf { img, offset: buf.offset, scale: buf.scale }, ds.mode));
+        passes.push((Buf { img, offset: buf.offset, scale: buf.scale }, PassBlend::own(ds.mode)));
     }
     if let Some(gl) = &styles.outer_glow {
         let v = glow_intensity(&alpha, &d, gl, s, false);
@@ -579,7 +682,7 @@ pub fn render(ctx: &EvalCtx, layer: &Layer, content: &Buf, layer_size: [f64; 2])
             // The glow sits outside the content (knocked out under it).
             (c, noisy(a * gl.opacity * (1.0 - alpha.data[i]), gl.noise, x, y, seed ^ 0x5a5a))
         });
-        passes.push((Buf { img, offset: buf.offset, scale: buf.scale }, gl.mode));
+        passes.push((Buf { img, offset: buf.offset, scale: buf.scale }, PassBlend::own(gl.mode)));
     }
 
     let mut body = buf.img.clone();
@@ -644,14 +747,10 @@ pub fn render(ctx: &EvalCtx, layer: &Layer, content: &Buf, layer_size: [f64; 2])
     if bl.interior_group && bl.fill < 1.0 {
         body.scale_alpha(bl.fill);
     }
+    let mut ring_pass = None;
     if let Some(sk) = &styles.stroke {
         let sd = d.get(&alpha);
-        let size = (sk.size * s) as f32;
-        let (r_out, r_in) = match sk.position {
-            1 => (0.0, size),
-            2 => (size / 2.0, size / 2.0),
-            _ => (size, 0.0),
-        };
+        let (r_out, r_in) = sk.radii(s);
         // Inside part: blended over the body within the content, over the share of each
         // pixel's coverage the ring takes.
         if r_in > 0.0 {
@@ -663,20 +762,26 @@ pub fn render(ctx: &EvalCtx, layer: &Layer, content: &Buf, layer_size: [f64; 2])
             });
         }
         // Outside part: covers exactly what the content leaves uncovered.
-        if r_out > 0.0 {
-            body.data.par_iter_mut().enumerate().for_each(|(i, p)| {
-                let ring = (grown(sd.data[i], r_out) - alpha.data[i]).max(0.0) * sk.opacity;
+        let ring = |i: usize| (grown(sd.data[i], r_out) - alpha.data[i]).max(0.0) * sk.opacity;
+        match styles.stroke_outside().map(|(_, o)| o) {
+            Some(StrokeOutside::InBody) => body.data.par_iter_mut().enumerate().for_each(|(i, p)| {
+                let ring = ring(i);
                 if ring > 0.0 {
                     let src = [sk.color[0] * ring, sk.color[1] * ring, sk.color[2] * ring, ring];
                     for c in 0..4 {
                         p[c] += src[c];
                     }
                 }
-            });
+            }),
+            Some(StrokeOutside::Pass) => ring_pass = Some((pass_image(w, h, |x, y| (sk.color, ring(y * w + x))), sk.mode)),
+            None => {}
         }
     }
     if let Some(bv) = &styles.bevel {
-        bevel(&mut body, &alpha, &d, bv, s, seed);
+        bevel(&mut body, ring_pass.as_mut().map(|(img, _)| img), &alpha, &d, bv, s, seed);
+    }
+    if let Some((img, mode)) = ring_pass {
+        passes.push((Buf { img, offset: buf.offset, scale: buf.scale }, PassBlend { mode, coverage: PassCoverage::BodyGap }));
     }
     Styled { passes, body: Buf { img: body, offset: buf.offset, scale: buf.scale } }
 }
@@ -699,7 +804,7 @@ fn gradient_frame(go: &GradOverlay, buf: &Buf, alpha: &Plane, layer_size: [f64; 
 }
 
 /// Bevel and Emboss: a height field from the content edge, lit by a directional light.
-fn bevel(body: &mut Image, alpha: &Plane, d: &Lazy, bv: &Bevel, s: f64, seed: u32) {
+fn bevel(body: &mut Image, mut ring: Option<&mut Image>, alpha: &Plane, d: &Lazy, bv: &Bevel, s: f64, seed: u32) {
     let size = (bv.size * s).max(0.5) as f32;
     let sd = d.get(alpha);
     let w = alpha.w;
@@ -749,11 +854,11 @@ fn bevel(body: &mut Image, alpha: &Plane, d: &Lazy, bv: &Bevel, s: f64, seed: u3
         let shd = ((flat - dot) / flat.max(1e-4)).clamp(0.0, 1.0);
         (hl, shd)
     };
-    blend_into(body, bv.sh.0, seed, |x, y| {
+    blend_beside_ring(body, ring.as_deref_mut(), bv.sh.0, seed, |x, y| {
         let (_, shd) = shade(x, y);
         (bv.sh.1, shd * bv.sh.2 * region(y * w + x))
     });
-    blend_into(body, bv.hl.0, seed, |x, y| {
+    blend_beside_ring(body, ring, bv.hl.0, seed, |x, y| {
         let (hl, _) = shade(x, y);
         (bv.hl.1, hl * bv.hl.2 * region(y * w + x))
     });

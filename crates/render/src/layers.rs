@@ -69,7 +69,7 @@ impl<'a> Renderer<'a> {
         if !styles::active(ctx, layer) {
             return Some(StyledLayer { passes: vec![], body: content.clone(), content, key: ckey, ckey, plain: true, files });
         }
-        let modes = styles::pass_modes(ctx, layer);
+        let modes = styles::pass_blends(ctx, layer);
         let key = ckey.map(|k| cache::styles_key(ctx, layer, k));
         // (a cached body or pass may have been made of other files than the content: another
         // worker's, or one from disk; the styled layer lists the files of every buffer it holds)
@@ -569,7 +569,19 @@ impl<'a> Renderer<'a> {
     /// How a processed layer buffer lands in the output: one buffer → output matrix, or one per
     /// motion-blur sub-sample (averaged), with the layer's sampling filter and dissolve seed.
     pub fn placement(&self, ctx: &EvalCtx, layer: &Layer, buf: &Buf) -> Placement {
-        let samples = self.mb_samples(ctx, layer, buf);
+        self.placement_at(ctx, layer, buf, self.mb_samples(ctx, layer, buf))
+    }
+
+    /// Where each buffer of a styled layer lands, all at the same motion-blur sub-samples, so
+    /// the whole stack can be composited one sub-sample at a time.
+    pub fn styled_placement(&self, ctx: &EvalCtx, layer: &Layer, st: &StyledLayer) -> StyledPlacement {
+        let bufs = std::iter::once(&st.content).chain(st.passes.iter().map(|(b, _)| b)).chain(std::iter::once(&st.body));
+        let samples = bufs.map(|b| self.mb_samples(ctx, layer, b)).max().unwrap_or(1);
+        let at = |b: &Buf| self.placement_at(ctx, layer, b, samples);
+        StyledPlacement { content: at(&st.content), passes: st.passes.iter().map(|(b, _)| at(b)).collect(), body: at(&st.body), samples }
+    }
+
+    fn placement_at(&self, ctx: &EvalCtx, layer: &Layer, buf: &Buf, samples: usize) -> Placement {
         let (sampling, seed) = (self.sampling(layer), layer.id.0 as u32);
         if samples <= 1 {
             return Placement { matrices: vec![self.buf_matrix(ctx, layer, buf)], sampling, seed };
@@ -666,34 +678,33 @@ impl<'a> Renderer<'a> {
 
     /// Composite a styled layer: exterior passes with their own modes, then the body with the
     /// layer's mode; the layer's opacity fades the whole stack. Knockout clears what is below the
-    /// layer's content; switched-off R/G/B channels keep the values below.
+    /// layer's content; switched-off R/G/B channels keep the values below. With motion blur the
+    /// whole stack is composited at each sub-sample and the results averaged, so the passes and
+    /// the body cover the layers below together, as they do at each sub-sample.
     fn composite_styled(&self, ctx: &EvalCtx, layer: &Layer, st: &StyledLayer, canvas: &mut Image, opacity: f32) {
         let bl = styles::blending(ctx, layer);
+        let pl = self.styled_placement(ctx, layer, st);
         let matte = layer.track_matte.is_some_and(|tm| tm.layer != layer.id && ctx.comp.layer(tm.layer).is_some());
         if matte || layer.preserve_transparency {
-            let mut iso = Image::new(canvas.width, canvas.height);
-            for (b, m) in &st.passes {
-                self.place(ctx, layer, b, &mut iso, *m, 1.0);
-            }
-            self.place(ctx, layer, &st.body, &mut iso, BlendMode::Normal, 1.0);
+            let iso = average_samples(&Image::new(canvas.width, canvas.height), pl.samples, |i, img| {
+                warp_stack(img, st, &pl, i, BlendMode::Normal);
+            });
             self.composite_iso(ctx, layer, iso, canvas, opacity);
             return;
         }
-        let mut tmp = canvas.clone();
-        if bl.knockout > 0 {
-            let mut k = Image::new(canvas.width, canvas.height);
-            self.place(ctx, layer, &st.content, &mut k, BlendMode::Normal, 1.0);
-            tmp.data.par_iter_mut().zip(k.data.par_iter()).for_each(|(p, q)| {
-                let keep = 1.0 - q[3].clamp(0.0, 1.0);
-                for c in p.iter_mut() {
-                    *c *= keep;
-                }
-            });
-        }
-        for (b, m) in &st.passes {
-            self.place(ctx, layer, b, &mut tmp, *m, 1.0);
-        }
-        self.place(ctx, layer, &st.body, &mut tmp, layer.blend_mode, 1.0);
+        let tmp = average_samples(canvas, pl.samples, |i, img| {
+            if bl.knockout > 0 {
+                let mut k = Image::new(img.width, img.height);
+                warp_sample(&mut k, &st.content, &pl.content, i, BlendMode::Normal);
+                img.data.par_iter_mut().zip(k.data.par_iter()).for_each(|(p, q)| {
+                    let keep = 1.0 - q[3].clamp(0.0, 1.0);
+                    for c in p.iter_mut() {
+                        *c *= keep;
+                    }
+                });
+            }
+            warp_stack(img, st, &pl, i, layer.blend_mode);
+        });
         let ch = bl.channels;
         canvas.data.par_iter_mut().zip(tmp.data.par_iter()).for_each(|(c, t)| {
             for i in 0..4 {
@@ -819,8 +830,8 @@ impl<'a> Renderer<'a> {
 
 /// A layer ready to composite (see [`Renderer::styled_layer`]).
 pub struct StyledLayer {
-    /// Exterior style passes (Drop Shadow, Outer Glow) with their blend modes.
-    pub passes: Vec<(Arc<Buf>, BlendMode)>,
+    /// Exterior style passes (Drop Shadow, Outer Glow, the outside of a Stroke unless it is Normal on a Normal layer or the layer is a stencil or silhouette) with their blend modes.
+    pub passes: Vec<(Arc<Buf>, styles::PassBlend)>,
     pub body: Arc<Buf>,
     /// Pre-style pixels (knockout shape).
     pub content: Arc<Buf>,
@@ -842,6 +853,56 @@ pub struct Placement {
     pub sampling: effectcraft_raster::Sampling,
     /// Dissolve noise seed.
     pub seed: u32,
+}
+
+/// The buffers of a styled layer placed at shared motion-blur sub-samples (see
+/// [`Renderer::styled_placement`]).
+#[derive(Clone, Debug)]
+pub struct StyledPlacement {
+    pub content: Placement,
+    pub passes: Vec<Placement>,
+    pub body: Placement,
+    pub samples: usize,
+}
+
+fn warp_sample(target: &mut Image, buf: &Buf, at: &Placement, sample: usize, mode: BlendMode) {
+    let opts = WarpOpts { sampling: at.sampling, opacity: 1.0, mode, seed: at.seed, clip: None };
+    composite_warp_changed(target, &buf.img, &at.matrices[sample], &opts, None);
+}
+
+fn warp_stack(target: &mut Image, st: &StyledLayer, pl: &StyledPlacement, sample: usize, body_mode: BlendMode) {
+    let mut beside = None;
+    for ((buf, blend), at) in st.passes.iter().zip(&pl.passes) {
+        match blend.coverage {
+            styles::PassCoverage::Own => warp_sample(target, buf, at, sample, blend.mode),
+            styles::PassCoverage::BodyGap => beside = Some((buf, at, blend.mode)),
+        }
+    }
+    let draw_body = |img: &mut Image| warp_sample(img, &st.body, &pl.body, sample, body_mode);
+    match beside {
+        Some((buf, at, mode)) => {
+            let mut pass = Image::new(target.width, target.height);
+            warp_sample(&mut pass, buf, at, sample, BlendMode::Normal);
+            styles::blend_beside_body(target, pass, mode, at.seed, draw_body);
+        }
+        None => draw_body(target),
+    }
+}
+
+fn average_samples(backdrop: &Image, samples: usize, draw: impl Fn(usize, &mut Image)) -> Image {
+    let mut sample = backdrop.clone();
+    if samples <= 1 {
+        draw(0, &mut sample);
+        return sample;
+    }
+    let mut acc = Image::new(backdrop.width, backdrop.height);
+    let k = 1.0 / samples as f32;
+    for i in 0..samples {
+        sample.data.clone_from(&backdrop.data);
+        draw(i, &mut sample);
+        effectcraft_raster::accumulate_warp(&mut acc, &sample, &Mat3::IDENTITY, effectcraft_raster::Sampling::Nearest, k);
+    }
+    acc
 }
 
 /// The part of `footprint` a warp actually changed (`drawn`, see [`composite_warp_changed`]):

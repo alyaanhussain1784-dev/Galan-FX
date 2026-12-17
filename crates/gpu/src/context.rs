@@ -13,6 +13,7 @@ const ENTRIES: &[&str] = &[
     "matte",
     "preserve",
     "knockout",
+    "add_change",
     "channel_mix",
     "quantize",
     "convert",
