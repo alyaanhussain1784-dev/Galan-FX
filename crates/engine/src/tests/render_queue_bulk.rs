@@ -219,7 +219,14 @@ fn render_progress_reports_live_frames_and_the_last_completed_item() {
     }
     assert!(poll(&mut s)["fps"].is_null(), "rate is unknown before the next output starts reporting frames");
 
-    lock(&shared.updates).push(ItemUpdate::Finished { id: 42, status: RenderStatus::Failed("disk full".into()), seconds: 17.0, output: None, timing: None });
+    lock(&shared.updates).push(ItemUpdate::Finished {
+        id: 42,
+        status: RenderStatus::Failed("disk full".into()),
+        seconds: 17.0,
+        output: None,
+        reused_exr_frames: false,
+        timing: None,
+    });
     lock(&shared.state).finished = true;
     let done = poll(&mut s);
     assert_eq!(done["rendering"], false);
@@ -255,7 +262,14 @@ fn progress_reports_a_script_held_workers_result_without_applying_queue_edits() 
     assert_eq!(live["rendering"], true);
 
     inbox.push(WorkerReply::Item {
-        update: ItemUpdate::Finished { id, status: RenderStatus::Failed("disk full".into()), seconds: 2.0, output: None, timing: None },
+        update: ItemUpdate::Finished {
+            id,
+            status: RenderStatus::Failed("disk full".into()),
+            seconds: 2.0,
+            output: None,
+            reused_exr_frames: false,
+            timing: None,
+        },
     });
     inbox.push(WorkerReply::Done);
 

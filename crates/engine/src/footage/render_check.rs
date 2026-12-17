@@ -20,6 +20,7 @@ use effectcraft_project::{Comp, Footage, FootageKind, Item, ItemId, ItemKind, La
 use super::availability;
 use crate::Session;
 use crate::output_guard::Refused;
+use crate::render_queue::RenderOutput;
 
 /// The footage `item` is read from in a render of `queued`: its proxy when Proxy Use selects
 /// it, else the file of a footage item. `None` for what has no external file to read.
@@ -186,16 +187,16 @@ impl Session {
 
     /// The queued items of `items` (their [`Session::outputs_of`]) that use footage that cannot be
     /// read, each with why. Items in `skip` are already refused and are not looked at.
-    pub(crate) fn unreadable_footage(&self, items: &[Vec<(RenderQueueItem, String)>], skip: &[Refused]) -> Vec<Refused> {
+    pub(crate) fn unreadable_footage(&self, items: &[Vec<RenderOutput>], skip: &[Refused]) -> Vec<Refused> {
         // Every footage file the items read, once: (item, proxy) -> (file, why it is refused).
         let mut files: BTreeMap<(ItemId, bool), (&str, Option<String>)> = BTreeMap::new();
         let mut reads: Vec<(u64, Vec<(ItemId, bool)>)> = Vec::new();
         let mut expressions = None;
         for modules in items {
-            let Some((queued, _)) = modules.first().filter(|(q, _)| !skip.iter().any(|r| r.item == q.id)) else { continue };
+            let Some(RenderOutput { item: queued, .. }) = modules.first().filter(|o| !skip.iter().any(|r| r.item == o.item.id)) else { continue };
             let mut read = self.footage_read_by(queued, &mut expressions);
             // Sound is mixed from the originals, whatever proxy the picture is drawn from.
-            if modules.iter().any(|(module, _)| self.writes_audio(module)) {
+            if modules.iter().any(|o| self.writes_audio(&o.item)) {
                 read.extend(self.sound_read_by(queued.comp).into_iter().map(|(id, f)| (id, false, f)));
             }
             let mut keys = Vec::new();
