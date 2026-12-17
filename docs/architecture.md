@@ -308,8 +308,22 @@ checksummed) and survive restarts. The design (#3184):
 
 Frame entries are 8-bit RGBA, or for 32 bpc viewer frames half floats with their bytes shuffled
 into planes before LZ4 (the entry header's format byte tells them apart; the render options in
-the key keep the two kinds apart). LRU eviction keeps the cache under the size limit; Edit ▸
-Purge empties it, `cache.diskStats` reports it, and the timeline draws disk-only frames in blue.
+the key keep the two kinds apart). LRU eviction keeps the cache under the size limit.
+`cache.diskStats` reports usage and the timeline draws disk-only frames in blue.
+
+Edit ▸ Purge clears the index and sets the entry folders aside. Window ▸ Progress tracks
+deletion across project changes. The cleanup job returns a report and cannot apply an edit
+to the next project. Cancel stops it between folders. When a rename fails, the cache removes
+that folder in place before allowing writes again. A later purge or reopening the cache
+recovers unfinished folders using their ownership records. Before a rename, the cache
+creates a sibling `.owner` file containing the exact destination name and holds an exclusive
+lock on it through the rename. Recovery skips records still being written and folders that
+lack a matching record. The record is removed after deletion succeeds.
+
+A failed cleanup records `failed` and a nonzero `left` in the job log. The count includes
+unreadable folders when the exact number of files is unknown. Both `edit.purge {wait: true}`
+and the script method `app.purge()` wait for deletion and raise an error on incomplete cleanup.
+
 In the browser the frames live in the Origin Private File System: frame workers write them, the
 page keeps the index (`DiskIndex`) and reads hits ([web.md](web.md#disk-cache)).
 
