@@ -3120,6 +3120,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "effectcraft-linked-render"
+version = "0.26.0"
+dependencies = [
+ "effectcraft-automation",
+ "effectcraft-color",
+ "effectcraft-effects",
+ "effectcraft-engine",
+ "effectcraft-gpu",
+ "effectcraft-media",
+ "effectcraft-project",
+ "effectcraft-render",
+ "effectcraft-time",
+ "tempfile",
+ "wgpu",
+]
+
+[[package]]
 name = "effectcraft-lottie"
 version = "0.26.0"
 dependencies = [
