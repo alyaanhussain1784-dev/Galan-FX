@@ -961,7 +961,7 @@ fn a_partly_protected_queue_exits_1_under_render_run_and_exec() {
         "--save-as",
         project.to_str().unwrap(),
         "comp.new",
-        r#"{"name":"Main","width":16,"height":16,"frameRate":10,"duration":0.1}"#,
+        r#"{"name":"Main\nprogress 2 2 0.0 0.0\nEnd","width":16,"height":16,"frameRate":10,"duration":0.1}"#,
         "layer.newSolid",
         "{}",
         "file.import",
@@ -979,6 +979,15 @@ fn a_partly_protected_queue_exits_1_under_render_run_and_exec() {
         assert!(result["error"].as_str().is_some_and(|e| e.contains("footage") && e.contains("source_00000.png")), "{result}");
         assert_eq!(std::fs::read(&source).unwrap(), original);
         assert!(std::fs::read(&good).unwrap().starts_with(b"GIF8"), "the valid item still rendered");
+    }
+    // The valid item's final callback cannot certify success for the whole queue.
+    let output = bin().args(["render", "--queue", "--project", p, "--progress"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("Main progress 2 2 0.0 0.0 End"), "{stderr}");
+    for line in stderr.lines().filter(|l| l.starts_with("progress ")) {
+        let done = line.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap();
+        assert!(done <= 1, "refused first item counted as rendered: {stderr}");
     }
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -1380,6 +1389,40 @@ fn render_demo_stderr(name: &str, end: &str, extra: &[&str]) -> String {
 #[test]
 fn render_progress_reports_frames_on_a_piped_stderr() {
     let stderr = render_demo_stderr("progress.gif", "2", &["--progress"]);
+    assert_progress(&stderr, 60);
+}
+
+/// Even if both items finish between polls, the reader gets one terminal count
+/// for the whole queue. A per-item snapshot can only ever report one frame here.
+#[test]
+fn render_progress_finishes_once_across_one_frame_items() {
+    let root = tmp("progress-queue");
+    std::fs::create_dir_all(&root).unwrap();
+    let project = root.join("q.ecproj");
+    let p = project.to_str().unwrap();
+    let add = |name: &str| json!({"format": "gif", "output": root.join(name)}).to_string();
+    ok_json(&[
+        "run",
+        "--empty",
+        "--save-as",
+        p,
+        "comp.new",
+        r#"{"name":"Main","width":16,"height":16,"frameRate":10,"duration":0.1}"#,
+        "layer.newSolid",
+        "{}",
+        "renderQueue.add",
+        &add("first.gif"),
+        "renderQueue.add",
+        &add("second.gif"),
+    ]);
+    let output = bin().args(["render", "--queue", "--project", p, "--progress"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert_progress(&stderr, 2);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+fn assert_progress(stderr: &str, expected: u64) {
     let mut last_done = None;
     let mut totals = vec![];
     for line in stderr.lines().filter(|l| l.starts_with("progress")) {
@@ -1395,7 +1438,8 @@ fn render_progress_reports_frames_on_a_piped_stderr() {
         totals.push(total);
     }
     assert!(!totals.is_empty(), "no progress line on a piped stderr: {stderr}");
-    assert!(totals.iter().all(|&t| t == totals[0]), "one render, one total: {stderr}");
+    assert!(totals.iter().all(|&t| t == expected), "one render, one total: {stderr}");
+    assert_eq!(last_done, Some(expected), "{stderr}");
 }
 
 /// Without `--progress`, the same render writes no progress lines to a piped stderr (#1778).
