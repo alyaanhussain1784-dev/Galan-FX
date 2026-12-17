@@ -7,6 +7,10 @@ use effectcraft_time::{FrameRate, Tick};
 
 use super::*;
 
+fn text_placement(ctx: &EvalCtx, layer: &Layer) -> Option<TextPlacement> {
+    drawn_placement(ctx, layer).map(|(_, placement)| placement)
+}
+
 fn setup(w: u32, h: u32) -> (Project, ItemId, Comp) {
     let mut p = Project::default();
     let comp = Comp::new(w, h, FrameRate::FPS_30, Tick::from_seconds_f64(4.0));
@@ -417,6 +421,148 @@ fn path_text_follows_a_mask() {
     assert!(first < 40.0 && last > 360.0, "{first} {last}");
 }
 
+#[test]
+fn forced_text_on_a_closed_path_stops_before_the_first_character() {
+    let (mut p, cid, comp) = setup(400, 400);
+    let mut l = text_layer(&mut p, &comp, doc("ABCD", 30.0));
+    let ring: Vec<[f64; 2]> = (0..32)
+        .map(|k| {
+            let a = k as f64 * std::f64::consts::TAU / 32.0;
+            [200.0 + 120.0 * a.sin(), 200.0 - 120.0 * a.cos()]
+        })
+        .collect();
+    mask(&mut p, &mut l, &ring, true);
+    set(&mut l, "text/pathOptions/path", Value::Enum(1));
+    set(&mut l, "text/pathOptions/forceAlignment", Value::Bool(true));
+    p.comp_mut(cid).unwrap().layers.push(l);
+    let g = glyph_paths(&ctx(&p, cid, 0.0), &p.comp(cid).unwrap().layers[0]);
+    assert_eq!(g.len(), 4);
+    let c: Vec<kurbo::Point> = g.iter().map(|x| effectcraft_path::bounds(std::slice::from_ref(&x.0)).unwrap().center()).collect();
+    let neighbour = c[0].distance(c[1]);
+    let closing = c[3].distance(c[0]);
+    assert!(closing > neighbour * 0.5, "the last character ends before the first: closing {closing}, neighbours {neighbour}, {c:?}");
+}
+
+#[test]
+fn forced_tracked_text_on_a_closed_path_closes_with_the_same_gap() {
+    let trackings = [(24.0, 0.0), (-8.0, 0.0), (0.0, 800.0), (0.0, -200.0), (24.0, 400.0)];
+    for (text, (animated, panel)) in ["AAAA", "AAAA ", "AAAA  "].into_iter().flat_map(|text| trackings.map(|t| (text, t))) {
+        let (mut p, cid, comp) = setup(400, 400);
+        let mut l = text_layer(&mut p, &comp, TextDoc { tracking: panel, ..doc(text, 30.0) });
+        let ring: Vec<[f64; 2]> = (0..64)
+            .map(|k| {
+                let a = k as f64 * std::f64::consts::TAU / 64.0;
+                [200.0 + 120.0 * a.sin(), 200.0 - 120.0 * a.cos()]
+            })
+            .collect();
+        mask(&mut p, &mut l, &ring, true);
+        set(&mut l, "text/pathOptions/path", Value::Enum(1));
+        set(&mut l, "text/pathOptions/forceAlignment", Value::Bool(true));
+        animator(&mut p, &mut l, &["tracking"], &["range"]);
+        set(&mut l, "text/animators/#1/properties/tracking", Value::Scalar(animated));
+        p.comp_mut(cid).unwrap().layers.push(l);
+        let g = glyph_paths(&ctx(&p, cid, 0.0), &p.comp(cid).unwrap().layers[0]);
+        let c: Vec<kurbo::Point> = g.iter().map(|x| effectcraft_path::bounds(std::slice::from_ref(&x.0)).unwrap().center()).collect();
+        let gaps: Vec<f64> = (0..4).map(|i| c[i].distance(c[(i + 1) % 4])).collect();
+        let (lo, hi) = gaps.iter().fold((f64::INFINITY, 0.0f64), |(lo, hi), g| (lo.min(*g), hi.max(*g)));
+        assert!(
+            hi < lo * 1.03,
+            "{text:?}, animated tracking {animated}, Character panel tracking {panel}: every gap, the closing one too, is the same: {gaps:?}"
+        );
+    }
+}
+
+#[test]
+fn trailing_spaces_leave_forced_text_on_a_loop_where_it_was() {
+    use effectcraft_keyframe::text_doc::Direction;
+    let drawn = |text: &str, direction: Direction, tracking: f64, space_tracking: Option<f64>| -> Vec<kurbo::Point> {
+        let (mut p, cid, comp) = setup(400, 400);
+        let mut d = TextDoc { tracking, direction, ..doc(text, 30.0) };
+        if let Some(t) = space_tracking {
+            d.apply_style(text.trim_end().chars().count()..text.chars().count(), |s| s.tracking = t);
+        }
+        let mut l = text_layer(&mut p, &comp, d);
+        let ring: Vec<[f64; 2]> = (0..64)
+            .map(|k| {
+                let a = k as f64 * std::f64::consts::TAU / 64.0;
+                [200.0 + 120.0 * a.sin(), 200.0 - 120.0 * a.cos()]
+            })
+            .collect();
+        mask(&mut p, &mut l, &ring, true);
+        set(&mut l, "text/pathOptions/path", Value::Enum(1));
+        set(&mut l, "text/pathOptions/forceAlignment", Value::Bool(true));
+        p.comp_mut(cid).unwrap().layers.push(l);
+        let g = glyph_paths(&ctx(&p, cid, 0.0), &p.comp(cid).unwrap().layers[0]);
+        g.iter().map(|x| effectcraft_path::bounds(std::slice::from_ref(&x.0)).unwrap().center()).collect()
+    };
+    for (letters, direction) in [("A", Direction::Ltr), ("ABCD", Direction::Ltr), ("\u{05D0}\u{05D1}\u{05D2}", Direction::Rtl)] {
+        for tracking in [0.0, 300.0] {
+            let alone = drawn(letters, direction, tracking, None);
+            assert_eq!(alone.len(), letters.chars().count(), "{letters:?} draws every letter");
+            for spaces in 1..=3 {
+                let text = format!("{letters}{}", " ".repeat(spaces));
+                for space_tracking in [None, Some(-150.0)] {
+                    let with = drawn(&text, direction, tracking, space_tracking);
+                    let moved = alone.len() != with.len() || alone.iter().zip(&with).any(|(a, b)| a.distance(*b) > 1e-6);
+                    assert!(!moved, "{text:?}, tracking {tracking}, spaces' tracking {space_tracking:?}: {alone:?} became {with:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn trailing_spaces_of_forced_text_on_a_loop_follow_the_tracked_last_character() {
+    let centre = vec2(200.0, 200.0);
+    let ring: Vec<[f64; 2]> = (0..14400)
+        .map(|k| {
+            let a = k as f64 * std::f64::consts::TAU / 14400.0;
+            [centre.x + 120.0 * a.sin(), centre.y - 120.0 * a.cos()]
+        })
+        .collect();
+    for (text, panel, spaces) in [("AA ", 400.0, None), ("AA   ", 400.0, None), ("AA   ", -100.0, None), ("AA   ", 0.0, None), ("AA   ", 400.0, Some(-150.0))] {
+        let (mut p, cid, comp) = setup(400, 400);
+        let mut d = TextDoc { tracking: panel, ..doc(text, 30.0) };
+        if let Some(t) = spaces {
+            d.apply_style(2..text.chars().count(), |s| s.tracking = t);
+        }
+        let mut l = text_layer(&mut p, &comp, d);
+        mask(&mut p, &mut l, &ring, true);
+        set(&mut l, "text/pathOptions/path", Value::Enum(1));
+        set(&mut l, "text/pathOptions/forceAlignment", Value::Bool(true));
+        p.comp_mut(cid).unwrap().layers.push(l);
+        let (_, placed) = text_geom_placed(&ctx(&p, cid, 0.0), &p.comp(cid).unwrap().layers[0]).unwrap();
+        let baseline = placed.layout.glyphs[0].origin.y;
+        let step = panel * 30.0 / 1000.0;
+        let on_path: Vec<(f64, f64)> = placed
+            .frames
+            .iter()
+            .map(|f| {
+                let f = f.expect("every character has a frame");
+                let start = f.apply(vec2(0.0, baseline));
+                let along = f.apply(vec2(1.0, baseline)) - start;
+                let pivot = -((start - centre).dot(along)) / along.dot(along);
+                (along.y.atan2(along.x), pivot)
+            })
+            .collect();
+        let ratios: Vec<f64> = (1..on_path.len() - 1)
+            .map(|i| {
+                let turn = (on_path[i + 1].0 - on_path[i].0 + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI;
+                let tail_tracking = if i == 1 { step } else { 0.0 };
+                turn / (on_path[i + 1].1 - on_path[i].1 + tail_tracking)
+            })
+            .collect();
+        let forward = on_path.windows(2).all(|w| w[1].1 > w[0].1);
+        assert!(forward, "{text:?}, tracking {panel}, spaces' tracking {spaces:?}: every character after the one before it: {on_path:?}");
+        let (lo, hi) = ratios.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), r| (lo.min(*r), hi.max(*r)));
+        let spread = (hi / lo).max(lo / hi);
+        assert!(
+            lo * hi > 0.0 && spread < 1.02,
+            "{text:?}, tracking {panel}, spaces' tracking {spaces:?}: every character, the spaces too, one tracked slot after the last: {ratios:?}"
+        );
+    }
+}
+
 fn alpha_bbox(img: &crate::Image) -> Option<[i64; 4]> {
     let mut b: Option<[i64; 4]> = None;
     for y in 0..img.height as i64 {
@@ -615,12 +761,10 @@ fn caret_follows_animators_and_path_text() {
     p.comp_mut(cid).unwrap().layers.push(l);
     let c = ctx(&p, cid, 0.0);
     let ly = &p.comp(cid).unwrap().layers[0];
-    let lay = layout_doc(&source_text(&c, ly).unwrap());
-    let maps = caret_maps(&c, ly, lay.chars);
-    assert_eq!(maps.len(), 5);
-    for (ci, m) in maps.iter().enumerate() {
-        let (top, _) = lay.caret(ci);
-        let q = m.apply(vec2(top.x, top.y));
+    let placed = text_placement(&c, ly).unwrap();
+    for ci in 0..=4 {
+        let (top, _) = placed.layout.caret(ci);
+        let (q, _) = placed.caret(ci);
         assert!((q.x - top.x).abs() < 1e-6 && (q.y - top.y - 50.0).abs() < 1e-6, "caret {ci}: {top:?} → {q:?}");
     }
     // On a vertical path (x = 100, running down) the caret turns with the characters and sits
@@ -632,14 +776,208 @@ fn caret_follows_animators_and_path_text() {
     p.comp_mut(cid).unwrap().layers.push(l);
     let c = ctx(&p, cid, 0.0);
     let ly = &p.comp(cid).unwrap().layers[0];
-    let lay = layout_doc(&source_text(&c, ly).unwrap());
-    let maps = caret_maps(&c, ly, lay.chars);
-    let (t, b) = lay.caret(2);
-    let (qt, qb) = (maps[2].apply(vec2(t.x, t.y)), maps[2].apply(vec2(b.x, b.y)));
+    let (qt, qb) = text_placement(&c, ly).unwrap().caret(2);
     assert!((qt.y - qb.y).abs() < 1.0 && (qt.x - qb.x).abs() > 20.0, "caret across the path: {qt:?} {qb:?}");
     assert!(qb.x < 100.5 && qt.x > 100.0, "baseline end on the path, top to its right: {qt:?} {qb:?}");
     let glyph_c = glyph_paths(&c, ly).iter().map(|g| effectcraft_path::bounds(std::slice::from_ref(&g.0)).unwrap().center().y).collect::<Vec<_>>();
     assert!(qt.y > glyph_c[1] && qt.y < glyph_c[2], "between the 2nd and 3rd characters: {} in {glyph_c:?}", qt.y);
+}
+
+fn on_a_circle(text: &str) -> (Project, ItemId) {
+    let (mut p, cid, comp) = setup(400, 400);
+    let mut l = text_layer(&mut p, &comp, doc(text, 30.0));
+    let ring: Vec<[f64; 2]> =
+        (0..90).map(|i| f64::from(i) / 90.0 * std::f64::consts::TAU).map(|a| [200.0 + 100.0 * a.cos(), 200.0 + 100.0 * a.sin()]).collect();
+    mask(&mut p, &mut l, &ring, true);
+    set(&mut l, "text/pathOptions/path", Value::Enum(1));
+    p.comp_mut(cid).unwrap().layers.push(l);
+    (p, cid)
+}
+
+fn in_quad(q: &[kurbo::Point; 4], p: kurbo::Point) -> bool {
+    let s: Vec<f64> = (0..4).map(|i| (q[(i + 1) % 4] - q[i]).cross(p - q[i])).collect();
+    s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0)
+}
+
+#[test]
+fn carets_stay_on_a_curved_path_after_spaces() {
+    let (p, cid) = on_a_circle("AB CD");
+    let placed = text_placement(&ctx(&p, cid, 0.0), &p.comp(cid).unwrap().layers[0]).unwrap();
+    let line = &placed.layout.layout.lines[0];
+    let k = f64::from(line.ascent / (line.ascent + line.descent));
+    let centre = kurbo::Point::new(200.0, 200.0);
+    for ci in 0..=5 {
+        let (top, bottom) = placed.caret(ci);
+        let baseline = top.lerp(bottom, k);
+        assert!((baseline.distance(centre) - 100.0).abs() < 1.0, "caret {ci}: baseline {baseline:?} off the circle");
+        let (along, radial) = (bottom - top, baseline - centre);
+        assert!(along.cross(radial).abs() < 0.2 * along.hypot() * radial.hypot(), "caret {ci} across the path: {along:?} vs {radial:?}");
+    }
+}
+
+#[test]
+fn selections_and_hits_land_on_the_drawn_characters() {
+    let (p, cid) = on_a_circle("AB CD");
+    let c = ctx(&p, cid, 0.0);
+    let ly = &p.comp(cid).unwrap().layers[0];
+    let placed = text_placement(&c, ly).unwrap();
+    let geom = text_geom(&c, ly).unwrap();
+    assert_eq!(geom.glyphs.len(), 4);
+    for g in &geom.glyphs {
+        let centre = effectcraft_path::bounds(&[g.path()]).unwrap().center();
+        let ci = g.char_index;
+        assert!(placed.selection_quads(ci, ci + 1).iter().any(|q| in_quad(q, centre)), "character {ci} outside its highlight");
+        assert!([ci, ci + 1].contains(&placed.hit(centre)), "a click on character {ci} put the caret at {}", placed.hit(centre));
+        assert!(placed.contains(centre));
+    }
+    let (top, bottom) = placed.layout.caret(2);
+    assert!(!placed.contains(top.midpoint(bottom)), "where the text would be without its path is not the text");
+}
+
+#[test]
+fn every_character_of_a_ligature_on_a_path_takes_clicks() {
+    let d = doc("Offline", 30.0);
+    let layout = layout_doc(&d);
+    let turned = Mat3::rotate_deg(30.0);
+    let one_glyph_for_ffl = (0..layout.chars).map(|ci| (!(2..=3).contains(&ci)).then_some(turned)).collect();
+    let placed = TextPlacement::new(&d, Placed { frames: one_glyph_for_ffl, layout: layout.clone(), fallback: Mat3::IDENTITY, on_path: true });
+    for k in 1..=4 {
+        let (top, bottom) = layout.caret(k);
+        let at = turned.apply(vec2((top.x + bottom.x) / 2.0, (top.y + bottom.y) / 2.0));
+        let at = kurbo::Point::new(at.x, at.y);
+        assert_eq!(placed.hit(at), k, "a click on boundary {k} of the ligature");
+        assert!(placed.contains(at));
+    }
+}
+
+#[test]
+fn turned_text_picks_the_character_under_the_pointer_in_any_layout() {
+    let turned = Mat3::rotate_deg(30.0);
+    let rtl = TextDoc { direction: effectcraft_keyframe::text_doc::Direction::Rtl, ..doc("\u{0645}\u{0631}\u{062D}\u{0628}\u{0627}", 30.0) };
+    let wrapped = TextDoc { box_size: Some([90.0, 200.0]), ..doc("one two three four", 30.0) };
+    for d in [doc("ab\rcd", 30.0), doc("Offline", 30.0), rtl, wrapped] {
+        let layout = layout_doc(&d);
+        let chars = layout.chars;
+        let placed = TextPlacement::new(&d, Placed { frames: vec![Some(turned); chars], layout: layout.clone(), fallback: turned, on_path: true });
+        for ci in 0..chars {
+            let Some(cell) = layout.selection_quads(ci, ci + 1).into_iter().next().filter(|q| q[0].distance(q[1]) > 1e-6) else { continue };
+            let centre = turned.apply(vec2((cell[0].x + cell[2].x) / 2.0, (cell[0].y + cell[2].y) / 2.0));
+            let centre = kurbo::Point::new(centre.x, centre.y);
+            let hit = placed.hit(centre);
+            assert!(placed.contains(centre) && [ci, ci + 1].contains(&hit), "{:?}: character {ci} picked as {hit}", d.text);
+        }
+    }
+}
+
+#[test]
+fn every_character_cell_is_its_own_selection_in_any_layout() {
+    let rtl = TextDoc { direction: effectcraft_keyframe::text_doc::Direction::Rtl, ..doc("\u{0645}\u{0631}\u{062D}\u{0628}\u{0627} ab", 30.0) };
+    let wrapped = TextDoc { box_size: Some([90.0, 200.0]), ..doc("one two three four", 30.0) };
+    for d in [doc("ab\rcd\r", 30.0), doc("Offline", 30.0), doc("", 30.0), rtl, wrapped] {
+        let layout = layout_doc(&d);
+        let cells = placement::layout_cells(&layout);
+        assert_eq!(cells.len(), layout.chars);
+        for (ci, cell) in cells.into_iter().enumerate() {
+            assert_eq!(cell, layout.selection_quads(ci, ci + 1).into_iter().next(), "{:?}: character {ci}", d.text);
+        }
+    }
+}
+
+#[test]
+fn placing_text_for_the_pointer_takes_time_in_step_with_its_length() {
+    let turned = Mat3::rotate_deg(10.0);
+    let cost = |n: usize| {
+        let d = doc(&"ab ".repeat(n / 3), 30.0);
+        let layout = layout_doc(&d);
+        (0..5)
+            .map(|_| {
+                let placed = Placed { frames: vec![Some(turned); layout.chars], layout: layout.clone(), fallback: turned, on_path: true };
+                let start = std::time::Instant::now();
+                let p = TextPlacement::new(&d, placed);
+                std::hint::black_box((p.hit(kurbo::Point::new(1.0, 1.0)), p.contains(kurbo::Point::new(1.0, 1.0))));
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let (short, long) = (cost(600), cost(4800));
+    assert!(long < short * 24, "eight times the text took {long:?} against {short:?}: the work per character grows with the text");
+}
+
+#[test]
+fn empty_text_on_a_path_puts_its_caret_on_the_path() {
+    let (p, cid) = on_a_circle("");
+    let placed = text_placement(&ctx(&p, cid, 0.0), &p.comp(cid).unwrap().layers[0]).unwrap();
+    let line = &placed.layout.layout.lines[0];
+    let (top, bottom) = placed.caret(0);
+    let baseline = top.lerp(bottom, f64::from(line.ascent / (line.ascent + line.descent)));
+    assert!((baseline.distance(kurbo::Point::new(200.0, 200.0)) - 100.0).abs() < 1e-6, "{baseline:?}");
+    assert!(placed.contains(baseline));
+}
+
+#[test]
+fn text_edited_while_the_layer_draws_other_text_is_laid_out_where_it_stands() {
+    let (p, cid) = on_a_circle("AB\rCD");
+    let c = ctx(&p, cid, 0.0);
+    let ly = &p.comp(cid).unwrap().layers[0];
+    assert!(!edited_text_placement(&c, ly, &doc("AB\rCD", 30.0)).is_straight(), "the drawn text runs along the path");
+    let typed = doc("AB CD", 30.0);
+    let edited = edited_text_placement(&c, ly, &typed);
+    assert!(edited.is_straight() && edited.layout.lines == 1, "the same number of characters with another line break is laid out as typed");
+    assert_eq!(edited.caret(4), layout_doc(&typed).caret(4));
+}
+
+#[test]
+fn carets_among_spaces_on_a_path_stay_on_the_path() {
+    for text in ["AA     ", "AA ", "     "] {
+        let (p, cid) = on_a_circle(text);
+        let placed = text_placement(&ctx(&p, cid, 0.0), &p.comp(cid).unwrap().layers[0]).unwrap();
+        let line = &placed.layout.layout.lines[0];
+        for k in 0..=placed.layout.chars {
+            let (top, bottom) = placed.caret(k);
+            let baseline = top.lerp(bottom, f64::from(line.ascent / (line.ascent + line.descent)));
+            let off = baseline.distance(kurbo::Point::new(200.0, 200.0)) - 100.0;
+            assert!(off.abs() < 1.5, "{text:?}: caret {k} is {off} off the circle");
+        }
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+    #[test]
+    fn straight_text_edits_exactly_as_laid_out(
+        text in "[a-z fi\nא-ד]{0,24}",
+        size in 8.0f64..120.0,
+        boxed in proptest::prelude::any::<bool>(),
+        vertical in proptest::prelude::any::<bool>(),
+        a in 0usize..28,
+        b in 0usize..28,
+        x in -100.0f64..500.0,
+        y in -200.0f64..500.0,
+    ) {
+        let (mut p, cid, comp) = setup(400, 400);
+        let d = TextDoc { box_size: boxed.then_some([300.0, 400.0]), vertical, ..doc(&text, size) };
+        let l = text_layer(&mut p, &comp, d.clone());
+        p.comp_mut(cid).unwrap().layers.push(l);
+        let placed = text_placement(&ctx(&p, cid, 0.0), &p.comp(cid).unwrap().layers[0]).unwrap();
+        let lay = layout_doc(&d);
+        proptest::prop_assert!(placed.is_straight());
+        for ci in 0..=lay.chars {
+            proptest::prop_assert_eq!(placed.caret(ci), lay.caret(ci));
+        }
+        proptest::prop_assert_eq!(placed.selection_quads(a, b), lay.selection_quads(a, b));
+        let at = kurbo::Point::new(x, y);
+        proptest::prop_assert_eq!(placed.hit(at), lay.hit(at));
+        let region = match d.box_size {
+            Some(s) => [d.box_pos[0], d.box_pos[1], d.box_pos[0] + s[0], d.box_pos[1] + s[1]],
+            None => {
+                let r = lay.to_layer.transform_rect_bbox(kurbo::Rect::new(lay.layout.bounds[0].into(), lay.layout.bounds[1].into(), lay.layout.bounds[2].into(), lay.layout.bounds[3].into()));
+                [r.x0 - 6.0, r.y0 - 6.0, r.x1 + 6.0, r.y1 + 6.0]
+            }
+        };
+        proptest::prop_assert_eq!(placed.contains(at), x >= region[0] && x <= region[2] && y >= region[1] && y <= region[3]);
+        proptest::prop_assert_eq!(placed.bounds(), region);
+    }
 }
 
 /// Glyphs that touch or overlap are drawn as one outline, as After Effects draws a line of text:

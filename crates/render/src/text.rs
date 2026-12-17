@@ -19,6 +19,10 @@ use effectcraft_text::{CharGlyph, TextLayout, char_glyph_style, layout_doc};
 
 use crate::eval::EvalCtx;
 
+mod placement;
+use placement::Placed;
+pub use placement::TextPlacement;
+
 /// Evaluated per-character animation state (sums of every animator, weighted by selection).
 #[derive(Clone, Copy, Debug)]
 pub struct CharXf {
@@ -594,11 +598,15 @@ pub struct PlacedGlyph {
     pub rest: [f64; 2],
 }
 
+fn flatten(m: &Mat4) -> Mat3 {
+    let m = &m.0;
+    Mat3([[m[0][0], m[0][1], m[0][3]], [m[1][0], m[1][1], m[1][3]], [0.0, 0.0, 1.0]])
+}
+
 impl PlacedGlyph {
     /// Character space → layer space, flattened to 2D (ignores Z).
     pub fn m2(&self) -> Mat3 {
-        let m = &self.m.0;
-        Mat3([[m[0][0], m[0][1], m[0][3]], [m[1][0], m[1][1], m[1][3]], [0.0, 0.0, 1.0]])
+        flatten(&self.m)
     }
     /// Outline in layer space (2D).
     pub fn path(&self) -> BezPath {
@@ -681,28 +689,30 @@ fn text_path(ctx: &EvalCtx, layer: &Layer, text: &PropGroup) -> Option<(PathMeas
     Some((pm, perpendicular, ctx.b(layer, po, "forceAlignment"), ctx.f(layer, po, "firstMargin", 0.0), ctx.f(layer, po, "lastMargin", 0.0)))
 }
 
-/// For every caret position `0..=chars` of the layer's text, the map from the static layout
-/// (layer space, what [`TextLayout::caret`] returns) to where animators and Path Options put
-/// the characters: the caret follows the character before it (or the first one).
-pub fn caret_maps(ctx: &EvalCtx, layer: &Layer, chars: usize) -> Vec<Mat3> {
-    let Some(geom) = text_geom(ctx, layer) else { return vec![Mat3::IDENTITY; chars + 1] };
-    let mut by_char: Vec<Option<Mat3>> = vec![None; chars + 1];
-    for g in &geom.glyphs {
-        if let Some(slot) = by_char.get_mut(g.char_index) {
-            *slot = Some(g.m2() * Mat3::translate(effectcraft_geom::vec2(-g.rest[0], -g.rest[1])));
-        }
+/// Where the characters of `doc`, the text being edited on the layer, are drawn. When the layer
+/// draws that text, its placement; when it draws other text (an expression rewrites it), `doc`
+/// laid out where it stands, as character positions in one text say nothing about the other.
+pub fn edited_text_placement(ctx: &EvalCtx, layer: &Layer, doc: &TextDoc) -> TextPlacement {
+    drawn_placement(ctx, layer)
+        .filter(|(drawn, _)| drawn.text == doc.text)
+        .map(|(_, placement)| placement)
+        .unwrap_or_else(|| TextPlacement::straight(doc, layout_doc(doc)))
+}
+
+/// The text the layer draws, and where its characters are drawn: its unanimated layout, and for
+/// every character the map from that layout (layer space) to where animators and Path Options put it.
+fn drawn_placement(ctx: &EvalCtx, layer: &Layer) -> Option<(TextDoc, TextPlacement)> {
+    let text = layer.props.sub("text")?;
+    let animated = text.sub("animators").is_some_and(|a| a.groups().next().is_some());
+    let on_path = text.sub("pathOptions").is_some_and(|po| ctx.e(layer, po, "path") != 0);
+    if !animated && !on_path {
+        let doc = source_text(ctx, layer)?;
+        let placement = TextPlacement::straight(&doc, layout_doc(&doc));
+        return Some((doc, placement));
     }
-    let first = by_char.iter().flatten().next().copied().unwrap_or(Mat3::IDENTITY);
-    let mut out = Vec::with_capacity(chars + 1);
-    let mut last = first;
-    for ci in 0..=chars {
-        // Caret ci sits after character ci − 1.
-        if let Some(Some(m)) = ci.checked_sub(1).map(|p| by_char[p]) {
-            last = m;
-        }
-        out.push(if ci == 0 { by_char[0].unwrap_or(first) } else { last });
-    }
-    out
+    let (geom, placed) = geom_and_placement(ctx, layer, Outlines::Skip)?;
+    let placement = TextPlacement::new(&geom.doc, placed);
+    Some((geom.doc, placement))
 }
 
 /// A paragraph's alignment: 0 left, 1 centre, 2 right (a justified paragraph by its last line).
@@ -775,8 +785,33 @@ fn note_layout_fonts(ctx: &EvalCtx, styles: &[effectcraft_keyframe::CharStyle], 
     }
 }
 
+/// The glyphs of a line (in visual order) without its logically trailing white space, which
+/// bidi puts at the visual right of a left-to-right line and the visual left of a right-to-left
+/// one: the whole line if it is all white space.
+fn line_content(glyphs: &[CharGlyph], line: std::ops::Range<usize>) -> std::ops::Range<usize> {
+    let Some(last_char) = line.clone().filter(|&gi| !glyphs[gi].is_space).map(|gi| glyphs[gi].char_index).max() else { return line };
+    let mut content = line.filter(|&gi| glyphs[gi].char_index <= last_char);
+    let first = content.next().unwrap_or_default();
+    first..content.next_back().unwrap_or(first) + 1
+}
+
 /// Lay out and animate a text layer.
 pub fn text_geom(ctx: &EvalCtx, layer: &Layer) -> Option<TextGeom> {
+    text_geom_placed(ctx, layer).map(|(geom, _)| geom)
+}
+
+fn text_geom_placed(ctx: &EvalCtx, layer: &Layer) -> Option<(TextGeom, Placed)> {
+    geom_and_placement(ctx, layer, Outlines::Build)
+}
+
+/// Whether [`geom_and_placement`] draws the characters or only places them (for picking).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outlines {
+    Build,
+    Skip,
+}
+
+fn geom_and_placement(ctx: &EvalCtx, layer: &Layer, outlines: Outlines) -> Option<(TextGeom, Placed)> {
     let doc = source_text(ctx, layer)?;
     let text = layer.props.sub("text")?;
     let lay = layout_doc(&doc);
@@ -825,6 +860,9 @@ pub fn text_geom(ctx: &EvalCtx, layer: &Layer) -> Option<TextGeom> {
     // Tracking (before / after each character) and Line Anchor, per line. Without a Line Anchor
     // a line grows from where its paragraph's alignment pins it (left, centre or right).
     let paras = doc.paras();
+    let on_path = text_path(ctx, layer, text);
+    let forced_loop = on_path.as_ref().is_some_and(|(pm, _, force, ..)| pm.closed && *force);
+    let mut closing_tracking = vec![0.0f64; n];
     let mut shift = vec![0.0f64; n];
     let mut li_start = 0;
     while li_start < n {
@@ -832,6 +870,10 @@ pub fn text_geom(ctx: &EvalCtx, layer: &Layer) -> Option<TextGeom> {
         let mut li_end = li_start;
         while li_end < n && lay.glyphs[li_end].line_index == line {
             li_end += 1;
+        }
+        if forced_loop {
+            let tail = line_content(&lay.glyphs, li_start..li_end).end - 1;
+            closing_tracking[tail] = lay.styles.get(lay.glyphs[tail].run).map_or(0.0, |st| f64::from(effectcraft_text::text_style(st).tracking_step()));
         }
         let mut pen = 0.0;
         let justify = lay.layout.lines.get(line).and_then(|l| paras.get(l.para)).map_or(doc.justify, |p| p.justify);
@@ -843,7 +885,7 @@ pub fn text_geom(ctx: &EvalCtx, layer: &Layer) -> Option<TextGeom> {
             // the Character panel's tracking in 1/1000 em.
             pen += x.track_before;
             shift[gi] = pen;
-            pen += x.track_after + vadv[gi];
+            pen += x.track_after + vadv[gi] + closing_tracking[gi];
             if x.line_anchor_k > la_k {
                 la = x.line_anchor;
                 la_k = x.line_anchor_k;
@@ -887,7 +929,6 @@ pub fn text_geom(ctx: &EvalCtx, layer: &Layer) -> Option<TextGeom> {
     }
 
     // Path Options.
-    let on_path = text_path(ctx, layer, text);
     let align = align_index(doc.justify);
     let first_baseline = lay.line_boxes.first().map(|b| b[1]).unwrap_or(0.0);
     let mut arc = vec![0.0f64; n];
@@ -899,9 +940,14 @@ pub fn text_geom(ctx: &EvalCtx, layer: &Layer) -> Option<TextGeom> {
             while j < n && lay.glyphs[j].line_index == line {
                 j += 1;
             }
-            let xs: Vec<f64> = (i..j).map(|gi| origin(gi)[0] + advance(gi) / 2.0).collect();
+            let content = line_content(&lay.glyphs, i..j);
+            let (first, last) = (content.start, content.end - 1);
+            let slot = |gi: usize| advance(gi) + closing_tracking[gi];
+            let xs: Vec<f64> = (i..j).map(|gi| origin(gi)[0] + slot(gi) / 2.0).collect();
+            let ends = [origin(first)[0] - xfs[first].track_before, origin(last)[0] + slot(last) + xfs[last].track_after];
             let lb = lay.line_boxes.get(line).copied().unwrap_or([0.0; 4]);
-            let pos = path_text::arc_positions(&xs, [lb[0], lb[0] + lb[2]], align, pm.length(), *fm, *lm, *force);
+            let fit = path_text::PathFit { length: pm.length(), closed: pm.closed, first_margin: *fm, last_margin: *lm, force: *force };
+            let pos = path_text::arc_positions(&xs, first - i..last + 1 - i, [lb[0], lb[0] + lb[2]], ends, align, &fit);
             arc[i..j].copy_from_slice(&pos);
             i = j;
         }
@@ -909,12 +955,10 @@ pub fn text_geom(ctx: &EvalCtx, layer: &Layer) -> Option<TextGeom> {
 
     let base = doc.base_style();
     let mut glyphs = Vec::with_capacity(n);
+    let mut frames: Vec<Option<Mat3>> = vec![None; lay.chars];
     for gi in 0..n {
         let g = &lay.glyphs[gi];
         let mut x = xfs[gi];
-        if g.is_space {
-            continue;
-        }
         if !three {
             x.offset[2] = 0.0;
             x.anchor[2] = 0.0;
@@ -925,32 +969,11 @@ pub fn text_geom(ctx: &EvalCtx, layer: &Layer) -> Option<TextGeom> {
         let o = origin(gi);
         let st = lay.styles.get(g.run).unwrap_or(&base);
         let size = st.size;
-        // Outline (substituted characters aligned in the original slot).
-        let (outline, adv) = match subs[gi] {
-            Some(c) => {
-                let (p, a) = substituted_glyph(ctx, st, c);
-                let dx = match x.char_align {
-                    0 => 0.0,
-                    2 => g.advance - a,
-                    _ => (g.advance - a) / 2.0,
-                };
-                (kurbo::Affine::translate((dx, 0.0)) * p, g.advance)
-            }
-            // Variable Font Axes: the outline redrawn at the animated design-space position.
-            None => match x.axis_deltas() {
-                d if !d.is_empty() => (effectcraft_text::variable::char_outline_varied(g, &d).unwrap_or_else(|| g.path.clone()), advance(gi)),
-                _ => (g.path.clone(), g.advance),
-            },
-        };
-        if outline.elements().is_empty() {
-            continue;
-        }
+        let adv = advance(gi) + closing_tracking[gi];
         let pivot = match extents.get(&group_key(g)) {
             Some(e) if grouping != 0 => [(e[0] + e[2]) / 2.0 + galign[0] / 100.0 * (e[2] - e[0]), (e[1] + e[3]) / 2.0 + galign[1] / 100.0 * size],
             _ => [o[0] + adv / 2.0 + galign[0] / 100.0 * adv, o[1] + galign[1] / 100.0 * size],
         };
-        // Outline relative to the pivot.
-        let local = kurbo::Affine::translate((o[0] - pivot[0], o[1] - pivot[1])) * outline;
         // Rx · Ry · Rz (Z turns first): the order After Effects gives a 3D layer's X / Y / Z
         // Rotation too. #1876 moves layers to it with a helper, `Mat4::rotation_xyz`; once both
         // land, this should call that helper (one convention, one place).
@@ -970,10 +993,36 @@ pub fn text_geom(ctx: &EvalCtx, layer: &Layer) -> Option<TextGeom> {
             }
             None => Mat4::translate(vec3(pivot[0] + x.offset[0], pivot[1] + x.offset[1], x.offset[2])) * char_m,
         };
+        let rest = [pivot[0] - (o[0] - g.origin.x), pivot[1] - (o[1] - g.origin.y)];
+        keep_first_frame(frames.get_mut(g.char_index), &m, rest);
+        if g.is_space || outlines == Outlines::Skip {
+            continue;
+        }
+        // Outline (substituted characters aligned in the original slot).
+        let outline = match subs[gi] {
+            Some(c) => {
+                let (p, a) = substituted_glyph(ctx, st, c);
+                let dx = match x.char_align {
+                    0 => 0.0,
+                    2 => g.advance - a,
+                    _ => (g.advance - a) / 2.0,
+                };
+                kurbo::Affine::translate((dx, 0.0)) * p
+            }
+            // Variable Font Axes: the outline redrawn at the animated design-space position.
+            None => match x.axis_deltas() {
+                d if !d.is_empty() => effectcraft_text::variable::char_outline_varied(g, &d).unwrap_or_else(|| g.path.clone()),
+                _ => g.path.clone(),
+            },
+        };
+        if outline.elements().is_empty() {
+            continue;
+        }
+        // Outline relative to the pivot.
+        let local = kurbo::Affine::translate((o[0] - pivot[0], o[1] - pivot[1])) * outline;
         let fill = adjust_color(st.fill, x.fill, x.fill_k, x.fill_hsb, x.fill_opacity);
         let stroke = adjust_color(st.stroke, x.stroke, x.stroke_k, x.stroke_hsb, x.stroke_opacity);
         let base_stroke_w = if st.apply_stroke { st.stroke_width } else { 0.0 };
-        let rest = [pivot[0] - (o[0] - g.origin.x), pivot[1] - (o[1] - g.origin.y)];
         glyphs.push(PlacedGlyph {
             local,
             m,
@@ -988,7 +1037,24 @@ pub fn text_geom(ctx: &EvalCtx, layer: &Layer) -> Option<TextGeom> {
             rest,
         });
     }
-    Some(TextGeom { doc, glyphs, fill_stroke, blend })
+    let fallback = empty_text_frame(&lay, on_path.as_ref(), align);
+    let placed = Placed { layout: lay, frames, fallback, on_path: on_path.is_some() };
+    Some((TextGeom { doc, glyphs, fill_stroke, blend }, placed))
+}
+
+fn keep_first_frame(slot: Option<&mut Option<Mat3>>, m: &Mat4, rest: [f64; 2]) {
+    if let Some(slot @ None) = slot {
+        *slot = Some(flatten(m) * Mat3::translate(vec2(-rest[0], -rest[1])));
+    }
+}
+
+/// Where empty text's caret goes: on a path, where its first character would be drawn.
+fn empty_text_frame(lay: &TextLayout, on_path: Option<&(PathMeasure, bool, bool, f64, f64)>, align: u8) -> Mat3 {
+    let (Some((pm, perp, force, fm, lm)), 0, Some(lb)) = (on_path, lay.chars, lay.line_boxes.first()) else { return Mat3::IDENTITY };
+    let fit = path_text::PathFit { length: pm.length(), closed: pm.closed, first_margin: *fm, last_margin: *lm, force: *force };
+    let s = path_text::arc_positions(&[lb[0]], 0..1, [lb[0], lb[0] + lb[2]], [lb[0]; 2], align, &fit)[0];
+    let (p, ang) = path_text::place(pm, s, 0.0, *perp);
+    Mat3::translate(vec2(p.x, p.y)) * Mat3::rotate_deg(ang) * Mat3::translate(vec2(-lb[0], -lb[1]))
 }
 
 /// Outlines of all glyphs in layer space with their animation state (for text → shapes, bounds
