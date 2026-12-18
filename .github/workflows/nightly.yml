@@ -1,4 +1,4 @@
-name: EffectCraft unsigned nightly
+name: Galan-FX unsigned nightly
 
 # Enabled for automated daily scheduled runs (02:00 UTC) and supervised manual runs by the
 # reviewed manual actors. Scheduled completions are forwarded by nightly-dispatch.yml.
