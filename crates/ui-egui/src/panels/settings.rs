@@ -1404,12 +1404,12 @@ mod tests {
         assert!(actions.is_empty());
     }
 
-    /// Settings ▸ Memory & CPU shows what EffectCraft's caches may use, of the installed RAM
+    /// Settings ▸ Memory & CPU shows what Galan-FX's caches may use, of the installed RAM
     /// (#3298: one budget instead of three cache sizes), machine-readable for agents.
     #[test]
     fn the_memory_page_shows_what_the_caches_may_use() {
-        assert_eq!(memory_use_line((464u64 << 30) / 10, Some(64 << 30)), "EffectCraft may use: 46.4 GB of 64.0 GB");
-        assert_eq!(memory_use_line(5 << 30, None), "EffectCraft may use: 5.0 GB (installed RAM unknown)");
+        assert_eq!(memory_use_line((464u64 << 30) / 10, Some(64 << 30)), "Galan-FX may use: 46.4 GB of 64.0 GB");
+        assert_eq!(memory_use_line(5 << 30, None), "Galan-FX may use: 5.0 GB (installed RAM unknown)");
         let mut app = EffectcraftApp::new(effectcraft_engine::Session::default());
         app.session.sys_memory = Some(effectcraft_engine::sysinfo::SysMemory { total: 64 << 30, available: 60 << 30 });
         let page = pages().into_iter().find(|p| p.id == "memory").unwrap();
@@ -1465,19 +1465,19 @@ mod tests {
         assert_eq!(shown(&mut app).unwrap(), "limitMb=0 maxMb=20480 reserveMb=10240 spaceLimited=true writes=false");
         assert_eq!(
             text(),
-            "Disk cache limit in effect: 0 MB Limited by free disk space: EffectCraft keeps 10.0 GB of this disk free. No room left: nothing is written to the disk cache until disk space is freed."
+            "Disk cache limit in effect: 0 MB Limited by free disk space: Galan-FX keeps 10.0 GB of this disk free. No room left: nothing is written to the disk cache until disk space is freed."
         );
         // 12 GB free: 2 GB for the cache.
         dc.set_disk_space(Some((4096 * GB, 12 * GB)));
         assert_eq!(shown(&mut app).unwrap(), "limitMb=2048 maxMb=20480 reserveMb=10240 spaceLimited=true writes=true");
-        assert_eq!(text(), "Disk cache limit in effect: 2048 MB Limited by free disk space: EffectCraft keeps 10.0 GB of this disk free.");
+        assert_eq!(text(), "Disk cache limit in effect: 2048 MB Limited by free disk space: Galan-FX keeps 10.0 GB of this disk free.");
         // A 100 GB disk keeps 5 GB.
         dc.set_disk_space(Some((100 * GB, 6 * GB)));
         assert_eq!(shown(&mut app).unwrap(), "limitMb=1024 maxMb=20480 reserveMb=5120 spaceLimited=true writes=true");
         // Without the disk's size, the rule from the constants.
         assert_eq!(
             disk_cache_limit_lines(20 * GB, GB, None, true)[1],
-            "Limited by free disk space: EffectCraft keeps 5% of the disk free (at least 2 GB, at most 10 GB)."
+            "Limited by free disk space: Galan-FX keeps 5% of the disk free (at least 2 GB, at most 10 GB)."
         );
         // No disk cache: no line.
         app.session.disk_cache = None;
