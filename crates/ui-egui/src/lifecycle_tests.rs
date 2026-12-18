@@ -347,7 +347,7 @@ fn restart_to_update_with_the_startup_prompt_open_leaves_the_window_open() {
         tag: "v99.0.0".into(),
         version: craft_update::parse_version("99.0.0"),
         name: "EffectCraft 99.0.0".into(),
-        html_url: "https://github.com/storytold/effectcraft/releases/tag/v99.0.0".into(),
+        html_url: "https://github.com/alyaanhussain1784-dev/releases/tag/v99.0.0".into(),
         ..Default::default()
     });
     // The offer reads on a thread whether this copy installs itself; a tick opens the prompt with its answer.

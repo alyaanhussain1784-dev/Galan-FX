@@ -3605,10 +3605,6 @@ const SWEDISH: &[(&str, &str)] = &[
     ("Record Options...", "Inspelningsalternativ..."),
     ("Export Scene to Blender...", "Exportera scen till Blender..."),
     (
-        "Hands-on tutorials that run inside EffectCraft. Do each step yourself, or press Show me.",
-        "Praktiska självstudier som körs i EffectCraft. Gör varje steg själv eller tryck på Visa mig.",
-    ),
-    (
         "JavaScript with the After Effects scripting object model — try app.project.numItems",
         "JavaScript med objektmodellen för skript i After Effects – prova app.project.numItems",
     ),
@@ -10235,10 +10231,6 @@ const FRENCH: &[(&str, &str)] = &[
     ("steps", "étapes"),
     ("Export Scene to Blender...", "Exporter la scène vers Blender..."),
     ("Preview", "Prévisualisation"),
-    (
-        "Hands-on tutorials that run inside EffectCraft. Do each step yourself, or press Show me.",
-        "Des tutoriels pratiques qui se déroulent dans EffectCraft. Réalisez chaque étape vous-même, ou appuyez sur Montrez-moi.",
-    ),
     ("Remove this object's strokes", "Supprimer les traits de cet objet"),
     ("Object {}", "Objet {}"),
     ("Object {} ({})", "Objet {} ({})"),
