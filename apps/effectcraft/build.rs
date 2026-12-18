@@ -67,11 +67,11 @@ fn main() {
     }
     let mut res = winresource::WindowsResource::new();
     res.set_icon(build_channel::windows_icon_path(nightly))
-        .set("ProductName", if nightly { "EffectCraft Nightly" } else { "EffectCraft" })
-        .set("FileDescription", if nightly { "EffectCraft Nightly motion graphics" } else { "EffectCraft motion graphics and visual effects" })
-        .set("LegalCopyright", "Copyright (c) 2026 The EffectCraft contributors. MIT OR Apache-2.0.")
-        .set("OriginalFilename", "effectcraft.exe")
-        .set("InternalName", "effectcraft");
+        .set("ProductName", if nightly { "Galan-FX Nightly" } else { "Galan-FX" })
+        .set("FileDescription", if nightly { "Galan-FX Nightly motion graphics" } else { "Galan-FX motion graphics and visual effects" })
+        .set("LegalCopyright", "Copyright (c) 2026 The Galan-FX contributors. MIT OR Apache-2.0.")
+        .set("OriginalFilename", "galan-fx.exe")
+        .set("InternalName", "galan-fx");
     if nightly {
         // The Launcher checks the PE ProductVersion against the exact feed identity, not FileVersion.
         res.set("ProductVersion", &built_version);
@@ -80,6 +80,6 @@ fn main() {
         if std::env::var_os("EFFECTCRAFT_REQUIRE_WINRES").is_some() {
             panic!("embedding Windows resources failed: {e}");
         }
-        println!("cargo:warning=effectcraft.exe built without icon/version resources: {e}");
+        println!("cargo:warning=galan-fx.exe built without icon/version resources: {e}");
     }
 }

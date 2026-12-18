@@ -331,47 +331,12 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context) {
     }
 }
 
-/// About tabs: About · Contributors · Models.
-const ABOUT_TABS: [(&str, &str); 3] = [("About", "about"), ("Contributors", "contributors"), ("Models", "models")];
-/// Height of the Contributors / Models tab bodies (they scroll inside it).
-const CREDITS_HEIGHT: f32 = 380.0;
-
-/// The About dialog: tabs for the name/version/blurb, the contributors and the models (the last
-/// two scroll in a fixed-height body), the licence and bundled-font line, and Close. The tab is
-/// kept in egui temp data. A command the About body asked for is run once the modal has been
-/// built; Close clears `app.dialog`.
+/// The About dialog: name/version/blurb, the licence and bundled-font line, and Close.
 fn about(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
     let mut close = false;
     let mut cmd: Option<&str> = None;
-    let tab_id = egui::Id::unique("about_tab");
-    // Wide enough for every Contributors column at its natural width (modals shrink to the window).
-    modal(ctx, "About EffectCraft", vec2(820.0, 520.0), t, |ui| {
-        let mut tab = ui.data_mut(|d| d.get_temp::<usize>(tab_id)).unwrap_or(0);
-        ui.horizontal(|ui| {
-            for (i, (label, id)) in ABOUT_TABS.iter().enumerate() {
-                let r = ui.selectable_label(tab == i, *label);
-                app.auto.add(&format!("about.tab.{id}"), r.rect, label);
-                if r.clicked() {
-                    tab = i;
-                }
-            }
-        });
-        ui.data_mut(|d| d.insert_temp(tab_id, tab));
-        ui.separator();
-        match tab {
-            1 | 2 => {
-                let h = CREDITS_HEIGHT.min(ui.available_height().max(120.0));
-                ui.allocate_ui(vec2(ui.available_width(), h), |ui| {
-                    ui.set_max_height(h);
-                    if tab == 1 {
-                        crate::credits::contributors_ui(ui, &mut app.auto);
-                    } else {
-                        crate::credits::models_ui(ui);
-                    }
-                });
-            }
-            _ => about_main(app, ui, t, &mut cmd),
-        }
+    modal(ctx, "About Galan-FX", vec2(520.0, 380.0), t, |ui| {
+        about_main(app, ui, t, &mut cmd);
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(tr("MIT OR Apache-2.0 • Fonts: Inter, JetBrains Mono (OFL)")).small().color(t.text_faint));
@@ -410,38 +375,32 @@ fn about_main(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, cmd: &mut
         p.text(r.min + vec2(90.0, 80.0), Align2::LEFT_CENTER, line, Tokens::ui(11.0), t.text_faint);
     }
     ui.add_space(12.0);
-    ui.label(tr("A clean-room, open-source compositor for motion graphics and visual effects: native on macOS, Windows and Linux, and in the browser. Part of the ArtCraft family of creative apps."));
+    ui.label(tr("A clean-room, open-source compositor for motion graphics and visual effects: native on macOS, Windows and Linux, and in the browser. Made by Alyaan Hussain, Organization: Ilmu."));
     ui.add_space(14.0);
-    let links: [(Icon, &str, &str, &'static str); 4] = [
-        (Icon::Chat, "Join the ArtCraft Discord", effectcraft_engine::links::DISCORD, "help.discord"),
-        (Icon::Globe, "ArtCraft website", effectcraft_engine::links::WEBSITE, "help.website"),
-        (Icon::Sparkle, "EffectCraft home page", effectcraft_engine::links::APP_PAGE, "help.appPage"),
+    let links: [(Icon, &str, &str, &'static str); 2] = [
+        (Icon::Globe, "Galan-FX website", "https://ilmu.com", "help.website"),
         (Icon::Code, "Source code on GitHub", effectcraft_engine::links::GITHUB, "help.github"),
     ];
     for (icon, label, url, c) in links {
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
         let p = ui.painter();
-        let discord = c == "help.discord";
         p.rect_filled(
             r,
             6.0,
-            if discord {
-                Color32::from_rgb(0x58, 0x65, 0xf2)
-            } else if resp.hovered() {
+            if resp.hovered() {
                 t.hover
             } else {
                 t.field_bg
             },
         );
-        let foreground = if discord { Color32::WHITE } else { t.text };
-        icons::paint(p, Rect::from_center_size(pos2(r.min.x + 18.0, r.center().y), vec2(15.0, 15.0)), icon, foreground);
-        p.text(pos2(r.min.x + 36.0, r.center().y), Align2::LEFT_CENTER, tr(label), Tokens::medium(12.5), foreground);
+        icons::paint(p, Rect::from_center_size(pos2(r.min.x + 18.0, r.center().y), vec2(15.0, 15.0)), icon, t.text);
+        p.text(pos2(r.min.x + 36.0, r.center().y), Align2::LEFT_CENTER, tr(label), Tokens::medium(12.5), t.text);
         p.text(
             pos2(r.max.x - 12.0, r.center().y),
             Align2::RIGHT_CENTER,
             url,
             Tokens::ui(11.0),
-            if discord { Color32::from_white_alpha(200) } else { t.text_dim },
+            t.text_dim,
         );
         app.auto.add(&format!("about.{c}"), r, label);
         if resp.clicked() {

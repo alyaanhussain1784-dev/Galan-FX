@@ -1,4 +1,4 @@
-//! EffectCraft's `craft-nightly` isolation specification: stable paths, environment guards,
+//! Galan-FX's `craft-nightly` isolation specification: stable paths, environment guards,
 //! portable markers, folder-only entries, and platform-specific extra forbidden roots.
 
 use std::ffi::OsString;
@@ -8,7 +8,7 @@ use craft_nightly::AppProfileSpec;
 use effectcraft_host::app_dirs::PORTABLE_MARKERS;
 
 pub const APP_ID: &str = "effectcraft";
-const DISPLAY_NAME: &str = "EffectCraft";
+const DISPLAY_NAME: &str = "Galan-FX";
 const STABLE_DIR_NAMES: &[&str] = &["effectcraft", "EffectCraft"];
 const STABLE_PACKAGE_ID: &str = "ai.storyteller.effectcraft";
 const NIGHTLY_PACKAGE_ID: &str = "ai.storyteller.effectcraft.nightly";

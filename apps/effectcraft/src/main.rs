@@ -98,16 +98,16 @@ fn refusal_dialog(flavor: build_flavor::BuildFlavor, desktop_session: bool, maco
 /// Say why a Nightly launch was refused, through a native dialog where a person is looking at one
 /// and a modal renders without the app's run loop (Windows, X11/Wayland; macOS gets the console line).
 fn report_launch_profile_error(error: &str) {
-    eprintln!("EffectCraft launch profile: {error}");
+    eprintln!("Galan-FX launch profile: {error}");
     let desktop_session = cfg!(windows)
         || cfg!(target_os = "macos")
         || (cfg!(target_os = "linux") && ["DISPLAY", "WAYLAND_DISPLAY"].into_iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())));
     if refusal_dialog(build_flavor::COMPILED, desktop_session, cfg!(target_os = "macos")) {
         if let Err(error) = initialize_nightly_process_identity() {
-            eprintln!("EffectCraft launch profile: {error}");
+            eprintln!("Galan-FX launch profile: {error}");
             return;
         }
-        file_dialogs::report_error("EffectCraft Nightly", error);
+        file_dialogs::report_error("Galan-FX Nightly", error);
     }
 }
 
@@ -209,7 +209,7 @@ fn agents(ctx: &egui::Context, control_port: Option<u16>) -> effectcraft_ui_egui
     let save_dir = dir.clone();
     let save: effectcraft_ui_egui::agents::SaveFn = Box::new(move |settings| match &save_dir {
         Some(dir) => cli::write_settings(dir, settings).map_err(|e| format!("couldn't save the agent settings: {e}")),
-        None => Err("EffectCraft has no settings folder (no home folder), so the agent settings can't be saved".into()),
+        None => Err("Galan-FX has no settings folder (no home folder), so the agent settings can't be saved".into()),
     });
     let agents = effectcraft_ui_egui::agents::Agents::new(dir, env!("EFFECTCRAFT_BUILT_VERSION").to_string(), switch, settings, save, Box::new(agent_scope));
     match control_port {
@@ -384,7 +384,7 @@ fn main() -> eframe::Result {
     // answered before the launch-profile bootstrap so it never initializes a Nightly profile root.
     let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if crash_report::maybe_run(&raw, |description| {
-        file_dialogs::message("EffectCraft diagnostic report", description.to_owned());
+        file_dialogs::message("Galan-FX diagnostic report", description.to_owned());
     }) {
         return Ok(());
     }
@@ -621,10 +621,10 @@ fn run_desktop(reporter: &crash_report::Shutdown, arguments: &[std::ffi::OsStrin
             app.set_gpu_failure_bridge(gpu_failures);
             app.ui.start_screen = show_home;
             let interruption = if previous_nightly_unclean {
-                Some("The previous EffectCraft Nightly session did not finish normally. You can report a problem from About. No diagnostics have been sent.")
+                Some("The previous Galan-FX Nightly session did not finish normally. You can report a problem from About. No diagnostics have been sent.")
             } else if session_health_warning {
                 Some(
-                    "EffectCraft Nightly could not record session health in its private profile. You can still edit, but abnormal-exit detection is unavailable.",
+                    "Galan-FX Nightly could not record session health in its private profile. You can still edit, but abnormal-exit detection is unavailable.",
                 )
             } else {
                 None
@@ -652,13 +652,13 @@ fn run_desktop(reporter: &crash_report::Shutdown, arguments: &[std::ffi::OsStrin
             if control_port.is_none() {
                 app.hooks.device_lost = Some(Box::new(|saved: Option<Result<String, String>>| {
                     let saved = match saved {
-                        Some(Ok(path)) => format!("\n\nYour unsaved changes were saved to:\n{path}\n\nReopen EffectCraft to recover them."),
+                        Some(Ok(path)) => format!("\n\nYour unsaved changes were saved to:\n{path}\n\nReopen Galan-FX to recover them."),
                         Some(Err(e)) => format!("\n\nYour unsaved changes could not be saved ({e})."),
                         None => String::new(),
                     };
                     file_dialogs::message(
-                        "EffectCraft: graphics device lost",
-                        format!("The graphics driver stopped responding, so EffectCraft has to close.{saved}"),
+                        "Galan-FX: graphics device lost",
+                        format!("The graphics driver stopped responding, so Galan-FX has to close.{saved}"),
                     );
                 }));
             }
@@ -769,15 +769,15 @@ fn device_limits(adapter: eframe::wgpu::Limits) -> eframe::wgpu::Limits {
 fn startup_failed(e: &eframe::Error, gl_next: bool) {
     let next = if gl_next { "The next launch will try OpenGL instead. " } else { "" };
     let message = format!(
-        "EffectCraft couldn't start its window: {e}\n\n{next}Updating the graphics driver often helps. If it keeps happening, please report it at https://github.com/storytold/effectcraft/issues with this message."
+        "Galan-FX couldn't start its window: {e}\n\n{next}Updating the graphics driver often helps. If it keeps happening, please report it at https://github.com/alyaanhussain/galan-fx/issues with this message."
     );
     // Standard error and the session log; standard error alone when RUST_LOG turned errors off.
     if log::log_enabled!(log::Level::Error) {
         log::error!("{message}");
     } else {
-        eprintln!("effectcraft: {message}");
+        eprintln!("galan-fx: {message}");
     }
-    file_dialogs::message("EffectCraft", message);
+    file_dialogs::message("Galan-FX", message);
 }
 
 /// The desktop app: the egui app plus, on macOS, the system menu bar.

@@ -108,7 +108,7 @@ fn page_ui(app: &mut EffectcraftApp, ui: &mut egui::Ui, page: &Page, cur: &Value
                 let v = get(key);
                 let id = format!("settings.{key}");
                 let tip = (!live)
-                    .then(|| tr("Stored, but not used by EffectCraft yet"))
+                    .then(|| tr("Stored, but not used by Galan-FX yet"))
                     .or_else(|| (key == "disk.networkFootageLocations").then(|| tr(LOCATIONS_HINT)));
                 let mut resp: Option<egui::Response> = None;
                 // What the control is set to, for assistive technology.
@@ -303,7 +303,7 @@ fn localize_status_ui(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, s
     app.auto.add("settings.disk.localizeStatus", r.rect, &label);
 }
 
-/// Settings ▸ Memory & CPU, under RAM Reserved for Other Applications: the memory EffectCraft's
+/// Settings ▸ Memory & CPU, under RAM Reserved for Other Applications: the memory Galan-FX's
 /// caches may use (one budget they share, `Session::memory_budget`), of the installed RAM.
 /// Automation id `settings.memory.use`, labelled `budgetMb=… installedMb=… reduced=…` (the same
 /// in every interface language; `installedMb=unknown` without a reading).
@@ -318,8 +318,8 @@ fn memory_use_ui(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens) {
 pub(crate) fn memory_use_line(budget: u64, installed: Option<u64>) -> String {
     let gb = |b: u64| format!("{:.1} GB", b as f64 / (1u64 << 30) as f64);
     match installed {
-        Some(i) => tr_args("EffectCraft may use: {} of {}", &[&gb(budget), &gb(i)]),
-        None => tr_args("EffectCraft may use: {} (installed RAM unknown)", &[&gb(budget)]),
+        Some(i) => tr_args("Galan-FX may use: {} of {}", &[&gb(budget), &gb(i)]),
+        None => tr_args("Galan-FX may use: {} (installed RAM unknown)", &[&gb(budget)]),
     }
 }
 
@@ -357,9 +357,9 @@ pub(crate) fn disk_cache_limit_lines(max: u64, limit: u64, reserve: Option<u64>,
     let mut lines = vec![tr_args("Disk cache limit in effect: {} MB", &[&(limit.min(max) >> 20)])];
     if limit < max {
         lines.push(match reserve {
-            Some(r) => tr_args("Limited by free disk space: EffectCraft keeps {} GB of this disk free.", &[&format!("{:.1}", r as f64 / GB)]),
+            Some(r) => tr_args("Limited by free disk space: Galan-FX keeps {} GB of this disk free.", &[&format!("{:.1}", r as f64 / GB)]),
             None => tr_args(
-                "Limited by free disk space: EffectCraft keeps 5% of the disk free (at least {} GB, at most {} GB).",
+                "Limited by free disk space: Galan-FX keeps 5% of the disk free (at least {} GB, at most {} GB).",
                 &[&(MIN_DISK_RESERVE >> 30), &(MAX_DISK_RESERVE >> 30)],
             ),
         });
@@ -784,10 +784,10 @@ fn library_card_ui(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, p: &
                 ui.label(RichText::new(v).color(t.text_dim));
             }
             let state = match (&installed, restart, update) {
-                (_, true, _) => tr("Restart EffectCraft to finish").to_string(),
+                (_, true, _) => tr("Restart Galan-FX to finish").to_string(),
                 (Some(v), _, true) => tr_args("Installed {}: update available", &[v]),
                 (Some(v), _, _) => tr_args("Installed {}", &[v]),
-                (None, _, _) if newer_app && p["latest"].is_null() => tr("Needs a newer EffectCraft").to_string(),
+                (None, _, _) if newer_app && p["latest"].is_null() => tr("Needs a newer Galan-FX").to_string(),
                 _ => String::new(),
             };
             ui.label(RichText::new(state).color(if installed.is_some() { t.accent } else { t.text_dim }));
@@ -1319,7 +1319,7 @@ pub fn recovery(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
     };
     let mut choice: Option<&str> = None;
     super::dialogs::modal(ctx, "Recover Project", vec2(560.0, 230.0), t, |ui| {
-        ui.label(tr("EffectCraft didn't quit normally last time."));
+        ui.label(tr("Galan-FX didn't quit normally last time."));
         ui.add_space(6.0);
         if let Some(p) = &r.project {
             ui.label(tr_args("Project: {}", &[&p]));
